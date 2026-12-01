@@ -1,0 +1,60 @@
+name: local-video-cdn
+
+x-cdn-service: &cdn-service
+  build:
+    context: .
+    target: service
+  init: true
+  networks:
+    - cdn
+  environment:
+    CDN_BIND_HOST: 0.0.0.0
+    CDN_ORIGIN_HOST: origin
+    CDN_REPLICA_A_HOST: replica-a
+    CDN_REPLICA_B_HOST: replica-b
+    CDN_PUBLIC_HOST: 127.0.0.1
+
+services:
+  origin:
+    <<: *cdn-service
+    build:
+      context: .
+      target: origin
+    command: ["origin"]
+    volumes:
+      - origin-data:/app/data/origin
+
+  replica-a:
+    <<: *cdn-service
+    command: ["replica-a"]
+    ports:
+      - "127.0.0.1:4101:4101"
+    volumes:
+      - replica-a-data:/app/data/replica-a
+
+  replica-b:
+    <<: *cdn-service
+    command: ["replica-b"]
+    ports:
+      - "127.0.0.1:4102:4102"
+    volumes:
+      - replica-b-data:/app/data/replica-b
+
+  controller:
+    <<: *cdn-service
+    command: ["controller"]
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on:
+      - origin
+      - replica-a
+      - replica-b
+
+networks:
+  cdn:
+    driver: bridge
+
+volumes:
+  origin-data:
+  replica-a-data:
+  replica-b-data:

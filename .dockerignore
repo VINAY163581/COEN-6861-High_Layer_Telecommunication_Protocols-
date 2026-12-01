@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!src/
+!src/service.js
+!public/
+!public/**
+!data/
+!data/origin/
+!data/origin/sample.mp4
+!data/origin/second.mp4

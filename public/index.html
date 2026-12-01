@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Relay — Local CDN</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="Relay home"><span class="brand-icon" aria-hidden="true"><span></span><span></span><span></span></span><span>relay<small>LOCAL CDN</small></span></a>
+      <div class="side-label">WORKSPACE</div>
+      <nav aria-label="Main navigation">
+        <a href="#overview" class="nav-link active"><span aria-hidden="true">◫</span> Overview</a>
+        <a href="#distribution" class="nav-link"><span aria-hidden="true">↗</span> Distribution</a>
+        <a href="#watch" class="nav-link"><span aria-hidden="true">▷</span> Watch videos</a>
+        <a href="#activity" class="nav-link"><span aria-hidden="true">≋</span> Activity</a>
+      </nav>
+      <div class="sidebar-note"><span class="side-note-icon">⌁</span><strong>Running locally</strong><p>Your origin, controller, and replicas operate on this machine.</p></div>
+      <div class="sidebar-footer">CONTENT DELIVERY NETWORK <span> / 01</span></div>
+    </aside>
+    <main id="overview" class="main">
+      <header class="topbar"><div><span class="breadcrumb">WORKSPACE</span><span class="breadcrumb-sep">/</span><span>Overview</span></div><div class="top-actions"><span class="local-pill"><span class="status-dot"></span> Local environment</span><button class="icon-button" id="refreshButton" type="button" aria-label="Refresh status" title="Refresh status">↻</button></div></header>
+      <div class="content">
+        <section class="heading"><div><div class="eyebrow"><span></span> YOUR DELIVERY NETWORK</div><h1>Everything in its place.</h1><p>Distribute videos, route requests, and see your network in action.</p></div><div class="live-label"><span class="status-dot"></span> LIVE NETWORK STATUS</div></section>
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+        <section class="stats" aria-label="Network summary"><article class="stat"><div class="stat-icon coral">◈</div><div><span class="stat-label">ORIGIN LIBRARY</span><strong id="videoCount">—</strong><span class="stat-unit"> videos</span></div></article><article class="stat"><div class="stat-icon mint">⌁</div><div><span class="stat-label">REPLICA SERVERS</span><strong id="replicaCount">—</strong><span class="stat-unit"> online</span></div></article><article class="stat"><div class="stat-icon lavender">↗</div><div><span class="stat-label">ROUTING STRATEGY</span><strong class="stat-text">Round robin</strong><span class="stat-caption">Availability aware</span></div></article></section>
+        <section class="flow card" aria-label="How the network works"><div><span class="card-kicker">THE DELIVERY PATH</span><h2>From origin to playback.</h2><p>Push first. Then the controller redirects the viewer to a replica.</p></div><div class="flow-steps"><div class="flow-group"><span class="flow-group-label">1. DISTRIBUTE</span><div class="flow-path"><div><span class="flow-icon">◈</span><strong>Origin</strong></div><span class="flow-arrow">→</span><div><span class="flow-icon">⌁</span><strong>Replica</strong></div></div></div><div class="flow-divider"></div><div class="flow-group"><span class="flow-group-label">2. REQUEST &amp; STREAM</span><div class="flow-path"><div><span class="flow-icon">▷</span><strong>Viewer</strong></div><span class="flow-arrow">→</span><div><span class="flow-icon">⇄</span><strong>Controller</strong></div><span class="flow-arrow">→</span><div><span class="flow-icon">⌁</span><strong>Replica</strong></div></div></div></div></section>
+        <div class="section-heading" id="distribution"><div><div class="eyebrow"><span></span> MANAGE CONTENT</div><h2>Distribution</h2><p>Push videos to replicas before they are requested.</p></div><span class="section-number">01 / 03</span></div>
+        <div class="management-grid"><section class="card panel"><div class="panel-heading"><div><span class="card-kicker">ORIGIN SERVER</span><h3>Video library</h3></div><span class="tiny-tag">SOURCE</span></div><p class="panel-desc">Add a video to the origin, then choose where it should live. File names may contain letters, numbers, dots, underscores, and hyphens.</p><form id="uploadForm" class="upload-form"><label class="upload-box" for="videoFile"><span class="upload-icon">↑</span><span><strong id="fileLabel">Choose a video file</strong><small>MP4, WebM, or Ogg · up to 500 MB</small></span><span class="upload-browse">Browse</span></label><input id="videoFile" name="video" type="file" accept=".mp4,.webm,.ogv,.ogg,video/mp4,video/webm,video/ogg" required><button type="submit" class="button secondary" id="uploadButton">Add to origin <span>↗</span></button></form><div class="list-label">ORIGIN VIDEOS <span id="libraryTotal">0 ITEMS</span></div><div id="libraryList" class="library-list"><p class="empty">Loading videos…</p></div></section>
+        <section class="card panel"><div class="panel-heading"><div><span class="card-kicker">PRE-POSITION CONTENT</span><h3>Push to replicas</h3></div><span class="tiny-tag accent">DISTRIBUTE</span></div><p class="panel-desc">Select a video and the servers that should receive a copy.</p><form id="pushForm"><label for="pushVideo" class="field-label">VIDEO</label><select id="pushVideo" required><option value="">Select a video</option></select><fieldset><legend class="field-label">DESTINATION SERVERS</legend><div id="replicaChoices" class="replica-choices"><p class="empty">Loading replicas…</p></div></fieldset><button class="button primary full" id="pushButton" type="submit">Push video to selected replicas <span>↗</span></button></form><div id="pushResult" class="inline-result" role="status" aria-live="polite"></div></section></div>
+        <div class="section-heading" id="watch"><div><div class="eyebrow"><span></span> VIEWER EXPERIENCE</div><h2>Watch &amp; route</h2><p>Request a video through the controller and watch it stream from a replica.</p></div><span class="section-number">02 / 03</span></div>
+        <div class="watch-grid"><section class="card player-card"><div class="player-top"><div><span class="card-kicker">VIDEO PLAYER</span><h3 id="playingTitle">Ready when you are.</h3></div><span class="tiny-tag" id="playbackStatus">NO VIDEO SELECTED</span></div><div class="video-wrap"><video id="videoPlayer" controls playsinline preload="metadata"></video><div id="playerPlaceholder" class="player-placeholder"><div class="play-circle">▷</div><strong>Nothing playing yet</strong><span>Select a distributed video to start watching.</span></div></div><div class="player-foot"><span><span class="mini-dot"></span> VIA CONTROLLER REDIRECT</span><span id="selectedReplica">Replica: —</span></div></section><section class="card panel watch-list-panel"><div class="panel-heading"><div><span class="card-kicker">READY TO WATCH</span><h3>Choose a video</h3></div></div><p class="panel-desc">Only videos available on an online replica can be played.</p><div id="watchList" class="watch-list"><p class="empty">Loading videos…</p></div></section></div>
+        <div class="section-heading" id="activity"><div><div class="eyebrow"><span></span> NETWORK VISIBILITY</div><h2>Network activity</h2><p>Follow distribution and routing events as they happen.</p></div><span class="section-number">03 / 03</span></div>
+        <div class="bottom-grid"><section class="card panel"><div class="panel-heading"><div><span class="card-kicker">SERVER HEALTH</span><h3>Replica status</h3></div><span class="tiny-tag">LIVE</span></div><div id="serverList" class="server-list"><p class="empty">Loading servers…</p></div></section><section class="card panel"><div class="panel-heading"><div><span class="card-kicker">RECENT EVENTS</span><h3>Activity log</h3></div><span class="tiny-tag">LATEST FIRST</span></div><div id="activityList" class="activity-list"><p class="empty">No activity yet.</p></div></section></div>
+        <footer><span>RELAY <span class="footer-dot">●</span> LOCAL CDN</span><span>Built for delivery, designed for clarity.</span></footer>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,11 @@
+{
+  "name": "local-video-cdn",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A local video CDN with origin-to-replica HTTP/2 distribution",
+  "scripts": {
+    "start": "node src/start.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": { "node": ">=18" }
+}
