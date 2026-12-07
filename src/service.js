@@ -1,11 +1,10 @@
 'use strict';
 
-// Direct execution uses loopback. Compose sets internal service addresses and
-// publishes only the browser-facing ports on the host's loopback address.
-const http = require('node:http');
+// Browser-facing listeners use HTTP/2 over TLS. Private services use cleartext HTTP/2.
 const http2 = require('node:http2');
 const fs = require('node:fs');
 const fsp = fs.promises;
+const os = require('node:os');
 const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { Transform } = require('node:stream');
@@ -15,6 +14,7 @@ const ROOT = path.resolve(__dirname, '..');
 const LOOPBACK = '127.0.0.1';
 const BIND_HOST = process.env.CDN_BIND_HOST || LOOPBACK;
 const PUBLIC_HOST = process.env.CDN_PUBLIC_HOST || LOOPBACK;
+const TLS_DIR = process.env.CDN_TLS_DIR || path.join(os.tmpdir(), 'coen6861-h2-native');
 const MAX_SIZE = 500 * 1024 * 1024;
 const SERVICES = {
   origin: { host: process.env.CDN_ORIGIN_HOST || LOOPBACK, port: 4100, name: 'Origin' },
@@ -24,7 +24,7 @@ const SERVICES = {
 };
 const replicaIds = ['replica-a', 'replica-b'];
 function playbackBase(id) {
-  return `http://${PUBLIC_HOST}:${SERVICES[id].port}`;
+  return `https://${PUBLIC_HOST}:${SERVICES[id].port}`;
 }
 const role = process.argv[2];
 if (!SERVICES[role]) throw new Error('Usage: node src/service.js <origin|controller|replica-a|replica-b>');
@@ -45,7 +45,7 @@ function mime(name) {
   return ({ '.mp4': 'video/mp4', '.webm': 'video/webm', '.ogv': 'video/ogg', '.ogg': 'video/ogg' })[path.extname(name).toLowerCase()] || 'application/octet-stream';
 }
 function json(res, status, obj) {
-  if (res.headersSent || res.destroyed) return;
+  if (res.headersSent || res.stream.destroyed) return;
   const body = JSON.stringify(obj);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
   res.end(body);
@@ -72,19 +72,36 @@ async function files() {
   }
   return result.sort((a, b) => a.name.localeCompare(b.name));
 }
-function requestJson({ host, port }, method, url, body) {
+function openServiceRequest({ host, port, h2port }, method, url, headers = {}) {
+  const client = http2.connect(`http://${host}:${h2port || port}`);
+  const stream = client.request({ ':method': method, ':path': url, ...headers });
+  client.on('error', err => stream.destroy(err));
+  stream.once('close', () => client.close());
+  stream.setTimeout(method === 'GET' ? 5000 : 120000, () => {
+    stream.destroy(new Error('Service timed out'));
+  });
+  return stream;
+}
+function requestJson(service, method, url, body) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
-    const req = http.request({ host, port, method, path: url, headers: data ? { 'content-type': 'application/json', 'content-length': data.length } : {}, timeout: method === 'POST' ? 120000 : 5000 }, res => {
-      const chunks = []; res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        let value; try { value = JSON.parse(Buffer.concat(chunks).toString()); } catch { return reject(new Error('Invalid service response')); }
-        if (res.statusCode >= 400) return reject(new Error(value.error || `Service returned ${res.statusCode}`));
-        resolve(value);
-      });
+    const headers = data ? { 'content-type': 'application/json', 'content-length': data.length } : {};
+    const stream = openServiceRequest(service, method, url, headers);
+    const chunks = [];
+    let status;
+    stream.on('response', headers => { status = headers[':status']; });
+    stream.on('data', chunk => chunks.push(chunk));
+    stream.on('end', () => {
+      if (status === undefined) return reject(new Error('Service closed without a response'));
+      let value;
+      try { value = JSON.parse(Buffer.concat(chunks).toString()); }
+      catch { return reject(new Error('Invalid service response')); }
+      if (status >= 400) return reject(new Error(value.error || `Service returned ${status}`));
+      resolve(value);
     });
-    req.on('timeout', () => req.destroy(new Error('Service timed out')));
-    req.on('error', reject); req.end(data);
+    stream.on('aborted', () => reject(new Error('Service cancelled the request')));
+    stream.on('error', reject);
+    stream.end(data);
   });
 }
 async function snapshot(id) {
@@ -169,8 +186,24 @@ async function streamVideo(req, res, name) {
   const source = fs.createReadStream(path.join(directory, name), { start, end });
   source.on('error', () => res.destroy()); source.pipe(res);
 }
+async function replicaInternal(req, res, url) {
+  if (req.method === 'GET' && url.pathname === '/internal/status') {
+    return json(res, 200, { videos: (await files()).map(v => v.id), events });
+  }
+  if (req.method !== 'PUT' || !url.pathname.startsWith('/receive/')) return fail(res, 404, 'Not found');
+  const name = decodeURIComponent(url.pathname.slice('/receive/'.length));
+  if (!validName(name)) return fail(res, 400, 'Invalid video name');
+  try {
+    const bytes = await receiveFile(req, name, true);
+    log('receive', `Received ${name} from origin over HTTP/2 (${bytes} bytes)`);
+    res.writeHead(200);
+    res.end('Stored');
+  } catch (err) {
+    log('error', `Transfer failed for ${name}: ${err.message}`);
+    return fail(res, 400, err.message);
+  }
+}
 async function replica(req, res, url) {
-  if (req.method === 'GET' && url.pathname === '/internal/status') return json(res, 200, { videos: (await files()).map(v => v.id), events });
   if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/video/')) return streamVideo(req, res, decodeURIComponent(url.pathname.slice('/video/'.length)));
   return fail(res, 404, 'Not found');
 }
@@ -178,17 +211,27 @@ function proxyUpload(req, res, url) {
   const name = url.searchParams.get('name');
   if (!validName(name)) return fail(res, 400, 'Invalid filename; use letters, numbers, dots, underscores or hyphens and an mp4, webm, ogv or ogg extension.');
   if (Number(req.headers['content-length']) > MAX_SIZE) return fail(res, 413, 'Video exceeds the 500 MB limit');
-  const upstream = http.request({ host: SERVICES.origin.host, port: SERVICES.origin.port, method: 'PUT', path: `/internal/videos?name=${encodeURIComponent(name)}`, headers: { 'content-type': 'application/octet-stream', ...(req.headers['content-length'] ? { 'content-length': req.headers['content-length'] } : {}) } }, response => {
-    res.writeHead(response.statusCode, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); response.pipe(res);
+  const headers = { 'content-type': 'application/octet-stream' };
+  if (req.headers['content-length']) headers['content-length'] = req.headers['content-length'];
+  const upstream = openServiceRequest(SERVICES.origin, 'PUT', `/internal/videos?name=${encodeURIComponent(name)}`, headers);
+  upstream.on('response', response => {
+    res.writeHead(response[':status'], { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    upstream.pipe(res);
   });
-  upstream.on('error', () => fail(res, 503, 'Origin is unavailable'));
-  req.on('aborted', () => upstream.destroy()); req.pipe(upstream);
+  const unavailable = () => {
+    if (res.headersSent) res.destroy();
+    else fail(res, 503, 'Origin is unavailable');
+  };
+  upstream.on('error', unavailable);
+  upstream.on('aborted', unavailable);
+  req.on('aborted', () => upstream.destroy());
+  req.pipe(upstream);
 }
 async function status() {
   const [o, ...replicaStates] = await Promise.all(['origin', ...replicaIds].map(snapshot));
   const replicas = replicaIds.map((id, i) => ({ id, name: SERVICES[id].name, url: playbackBase(id), ...replicaStates[i] }));
   const allEvents = [...events, ...o.events, ...replicaStates.flatMap(s => s.events)].sort((a, b) => b.time.localeCompare(a.time)).slice(0, 150);
-  return { origin: { online: o.online, videos: o.videos }, replicas, videos: o.videos, events: allEvents, protocol: 'HTTP/2 (origin-to-replica)' };
+  return { origin: { online: o.online, videos: o.videos }, replicas, videos: o.videos, events: allEvents, protocol: 'HTTP/2' };
 }
 async function controller(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/status') return json(res, 200, await status());
@@ -228,34 +271,34 @@ async function controller(req, res, url) {
   }
   return fail(res, 404, 'Not found');
 }
+function serve(handler) {
+  return (req, res) => {
+    Promise.resolve().then(() => handler(req, res, new URL(req.url, 'http://localhost'))).catch(err => {
+      log('error', err.message);
+      fail(res, 500, 'Internal server error');
+    });
+  };
+}
 async function main() {
   await fsp.mkdir(directory, { recursive: true });
-  const handler = role === 'origin' ? origin : role === 'controller' ? controller : replica;
-  const server = http.createServer((req, res) => {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      Promise.resolve(handler(req, res, url)).catch(err => { log('error', err.message); fail(res, 500, 'Internal server error'); });
-    } catch { fail(res, 400, 'Invalid request'); }
-  });
-  server.listen(config.port, BIND_HOST, () => log('start', `Listening on http://${BIND_HOST}:${config.port}`));
+  if (role === 'origin') {
+    const server = http2.createServer(serve(origin));
+    server.listen(config.port, BIND_HOST, () => log('start', `HTTP/2 internal listener on ${BIND_HOST}:${config.port}`));
+    return;
+  }
+
+  const [key, cert] = await Promise.all([
+    fsp.readFile(path.join(TLS_DIR, 'key.pem')),
+    fsp.readFile(path.join(TLS_DIR, 'cert.pem')),
+  ]);
+  const handler = role === 'controller' ? controller : replica;
+  const server = http2.createSecureServer({ key, cert, allowHTTP1: false }, serve(handler));
+  server.on('unknownProtocol', socket => socket.destroy());
+  server.listen(config.port, BIND_HOST, () => log('start', `HTTP/2 HTTPS listener on ${BIND_HOST}:${config.port}`));
+
   if (config.h2port) {
-    const h2server = http2.createServer();
-    h2server.on('stream', async (stream, headers) => {
-      let name;
-      try {
-        const url = new URL(headers[':path'], 'http://localhost');
-        if (headers[':method'] !== 'PUT' || !url.pathname.startsWith('/receive/')) { stream.respond({ ':status': 404 }); return stream.end('Not found'); }
-        name = decodeURIComponent(url.pathname.slice('/receive/'.length));
-        if (!validName(name)) { stream.respond({ ':status': 400 }); return stream.end('Invalid video name'); }
-        const bytes = await receiveFile(stream, name, true);
-        log('receive', `Received ${name} from origin over HTTP/2 (${bytes} bytes)`);
-        stream.respond({ ':status': 200 }); stream.end('Stored');
-      } catch (err) {
-        log('error', `Transfer failed${name ? ` for ${name}` : ''}: ${err.message}`);
-        if (!stream.destroyed && !stream.closed) { stream.respond({ ':status': 400 }); stream.end(err.message); }
-      }
-    });
-    h2server.listen(config.h2port, BIND_HOST, () => log('start', `HTTP/2 receiver listening on ${BIND_HOST}:${config.h2port}`));
+    const internal = http2.createServer(serve(replicaInternal));
+    internal.listen(config.h2port, BIND_HOST, () => log('start', `HTTP/2 internal listener on ${BIND_HOST}:${config.h2port}`));
   }
 }
 main().catch(err => { console.error(err); process.exitCode = 1; });

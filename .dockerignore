@@ -8,3 +8,5 @@
 !data/origin/
 !data/origin/sample.mp4
 !data/origin/second.mp4
+!scripts/
+!scripts/init-tls.sh

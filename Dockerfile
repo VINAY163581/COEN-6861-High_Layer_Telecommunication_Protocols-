@@ -12,3 +12,10 @@ ENTRYPOINT ["node", "src/service.js"]
 
 FROM service AS origin
 COPY --chown=node:node data/origin/sample.mp4 data/origin/second.mp4 ./data/origin/
+
+FROM node:24-bookworm-slim AS tls-init
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/init-tls.sh /usr/local/bin/init-tls.sh
+ENTRYPOINT ["sh", "-ec", "sh /usr/local/bin/init-tls.sh /tls && chown node:node /tls /tls/cert.pem /tls/key.pem"]

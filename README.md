@@ -11,9 +11,15 @@ docker compose up --build -d
 docker compose ps
 ```
 
-Open **http://127.0.0.1:4000** in your browser. Docker may download the Node.js base image the first time you build. Video distribution and playback run on your computer after that.
+The dashboard is at **https://127.0.0.1:4000**. The `tls-init` service creates a certificate for the local CDN and stores it in a Docker volume. On macOS, open the dashboard using a separate Chrome profile that accepts this certificate by its public-key fingerprint:
 
-The Compose services are `origin`, `controller`, `replica-a` and `replica-b`. The controller UI and the two playback ports are published only to `127.0.0.1` on the host, on ports 4000, 4101 and 4102. The origin and the replicas' HTTP/2 receivers are reached inside the Compose network.
+```sh
+bash scripts/open-h2-browser.sh
+```
+
+Docker may download build images or packages the first time you build. Video distribution and playback run on your computer.
+
+The Compose services are `origin`, `controller`, `replica-a` and `replica-b`. The controller UI and the two playback ports are published only to `127.0.0.1` on the host, on ports 4000, 4101 and 4102. The origin and the replicas’ internal HTTP/2 endpoints are reached inside the Compose network.
 
 Use `docker compose logs -f` to follow service activity in the terminal and `docker compose down` to stop and remove the containers. The named volumes keep your video library and replica copies when you bring the containers back up. The two sample videos are available on the origin when its volume is first initialized.
 
@@ -33,7 +39,7 @@ docker compose start replica-b
 
 ## Start with Node.js
 
-Run `npm start` in the project directory with Node.js 18 or newer, then open **http://127.0.0.1:4000**. Press `Ctrl+C` in that terminal to stop the processes. This mode uses the project’s local `data/` directory, separate from Docker's storage. Leave ports 4000, 4100–4102 and 4201–4202 free before starting. Choose one startup mode at a time.
+With Node.js 18 or newer and OpenSSL installed, run `npm start` in the project directory. In another terminal, run `bash scripts/open-h2-browser.sh --native` to open **https://127.0.0.1:4000**. Press `Ctrl+C` in the first terminal to stop the processes. This mode uses the project’s local `data/` directory, separate from Docker's storage. Leave ports 4000, 4100–4102 and 4201–4202 free before starting. Choose one startup mode at a time.
 
 ## Use the application
 
@@ -51,16 +57,28 @@ Distribution before playback
 Origin (4100) -- HTTP/2 push --> Replica A (4201) and/or Replica B (4202)
 
 Video request and playback
-Browser  -- HTTP/1.1 request --> Controller (4000)
-Browser  <-- HTTP 302 redirect -- Controller (4000)
-Browser  <-- video bytes ------- Chosen replica (4101 or 4102)
+Browser  -- HTTP/2 request ------> Controller (4000)
+Browser  <-- HTTP/2 302 redirect -- Controller (4000)
+Browser  <-- HTTP/2 video bytes --- Chosen replica (4101 or 4102)
 ```
 
-Origin-to-replica distribution uses cleartext HTTP/2 (h2c). In Docker, services reach each other by name on the local Compose network. In native mode, they reach each other over loopback. The dashboard, controller redirect, status checks and browser-to-replica playback use HTTP/1.1. The replicas serve video using HTTP byte ranges, so compatible browsers can seek without downloading the entire file first.
+The dashboard, controller redirect and browser-to-replica playback use HTTP/2 over TLS. Origin-to-replica distribution and internal service requests use cleartext HTTP/2 (h2c). In Docker, services reach each other by name on the local Compose network. In native mode, they reach each other over loopback. The replicas serve video using HTTP byte ranges, so compatible browsers can seek without downloading the entire file first.
 
 The controller checks replica status before routing. In Compose, the replica processes can keep serving video copies even if the origin container is stopped. The CDN runs with fixed ports on a single machine.
 
 ## Verify
+
+In Chrome DevTools, open **Network** and enable the **Protocol** column. After you push and play a video, the dashboard, redirect and video requests should show `h2`.
+
+You can also check the response headers from a terminal. Start the Docker services, push `sample.mp4` to a replica, then run the following commands with an HTTP/2-capable curl. The expected responses are `HTTP/2 302` from the controller and `HTTP/2 206` from the selected replica.
+
+```sh
+cert=$(mktemp /tmp/coen6861-cdn-cert.XXXXXX)
+docker compose exec -T controller cat /tls/cert.pem > "$cert"
+curl --http2 --cacert "$cert" --location --range 0-31 \
+  --dump-header - --output /dev/null https://127.0.0.1:4000/play/sample.mp4
+rm "$cert"
+```
 
 Run the automated integration checks with:
 

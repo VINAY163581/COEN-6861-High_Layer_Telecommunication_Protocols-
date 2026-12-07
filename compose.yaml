@@ -13,8 +13,23 @@ x-cdn-service: &cdn-service
     CDN_REPLICA_A_HOST: replica-a
     CDN_REPLICA_B_HOST: replica-b
     CDN_PUBLIC_HOST: 127.0.0.1
+    CDN_TLS_DIR: /tls
+
+x-cdn-browser: &cdn-browser
+  <<: *cdn-service
+  depends_on:
+    tls-init:
+      condition: service_completed_successfully
 
 services:
+  tls-init:
+    build:
+      context: .
+      target: tls-init
+    network_mode: none
+    volumes:
+      - tls-data:/tls
+
   origin:
     <<: *cdn-service
     build:
@@ -25,30 +40,39 @@ services:
       - origin-data:/app/data/origin
 
   replica-a:
-    <<: *cdn-service
+    <<: *cdn-browser
     command: ["replica-a"]
     ports:
       - "127.0.0.1:4101:4101"
     volumes:
       - replica-a-data:/app/data/replica-a
+      - tls-data:/tls:ro
 
   replica-b:
-    <<: *cdn-service
+    <<: *cdn-browser
     command: ["replica-b"]
     ports:
       - "127.0.0.1:4102:4102"
     volumes:
       - replica-b-data:/app/data/replica-b
+      - tls-data:/tls:ro
 
   controller:
-    <<: *cdn-service
+    <<: *cdn-browser
     command: ["controller"]
     ports:
       - "127.0.0.1:4000:4000"
+    volumes:
+      - tls-data:/tls:ro
     depends_on:
-      - origin
-      - replica-a
-      - replica-b
+      tls-init:
+        condition: service_completed_successfully
+      origin:
+        condition: service_started
+      replica-a:
+        condition: service_started
+      replica-b:
+        condition: service_started
 
 networks:
   cdn:
@@ -58,3 +82,4 @@ volumes:
   origin-data:
   replica-a-data:
   replica-b-data:
+  tls-data:
