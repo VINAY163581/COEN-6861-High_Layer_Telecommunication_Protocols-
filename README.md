@@ -1,12 +1,10 @@
 # Relay · Local Video CDN
 
-Relay is a local video content delivery network built for **COEN 6861**. It distributes videos from an origin server to selected replicas before playback. When a viewer requests a video, the controller selects an online replica that has a copy and redirects the browser to it. The browser then streams directly from that replica.
-
-The origin, controller, and two replicas run on a single computer. Docker Compose gives each service its own container and keeps video storage on the local machine.
+Relay is a local video content delivery network for **COEN 6861**. The origin pushes videos to selected replicas before playback. For each playback request, the controller selects an online replica that has the video and redirects the browser there to stream it. Docker Compose runs the origin, controller, and two replicas on one machine and stores video files locally.
 
 ## Quick start with Docker Compose
 
-You need Docker with Compose. On macOS, the browser launcher also requires Bash, OpenSSL, and Google Chrome. Set `CDN_CHROME` to the path of your browser if you use Chromium or install Chrome in a different location.
+Install Docker with Compose. On macOS, the browser launcher uses Bash, OpenSSL, and Google Chrome. Set `CDN_CHROME` to your browser executable if you use Chromium or Chrome is installed in a different location.
 
 From the repository root, start the stack and open the dashboard:
 
@@ -16,14 +14,22 @@ docker compose ps
 bash scripts/open-h2-browser.sh
 ```
 
-The script opens [the Relay dashboard](https://127.0.0.1:4000) in a separate Chrome profile that accepts the project certificate by its public-key fingerprint. The `tls-init` container prepares the certificate and exits. The first build may download Docker images and build packages.
+The launcher opens [the Relay dashboard](https://127.0.0.1:4000) in a separate Chrome profile using the project certificate's public-key fingerprint. The first build may download Docker images and packages.
+
+### Check the containers
+
+`docker compose ps` shows the four running CDN services under the `local-video-cdn` project. Docker Desktop may show container names such as `replica-b-1`. Use the service name `replica-b` in Compose commands.
+
+`tls-init` is a setup service that creates or reuses the local TLS certificate in a named volume, then exits. Use `docker compose ps -a` to include exited containers. When the setup container is listed after a successful run, its status is `Exited (0)`.
 
 ## Use the dashboard
 
-1. **Add a video.** In **Distribution → Origin library**, select a file and click **Add to origin**. A fresh Docker origin also includes `sample.mp4` and `second.mp4`. The upload limit is 500 MB. Accepted formats are MP4, WebM, and Ogg, with playback depending on browser codec support. Use letters, numbers, dots, underscores, and hyphens in filenames. Duplicate filenames are rejected.
+1. **Add or select a video.** In **Distribution → Origin library**, select a file, such as `first.mp4`, and click **Add to origin**. A newly initialized Docker origin volume includes the bundled `sample.mp4` and `second.mp4` clips.
 2. **Distribute it.** In **Push to replicas**, select the video and one or both destination servers. Click **Push video to selected replicas**. The activity log records the transfer, and the dashboard updates the replica counts.
 3. **Play it.** In **Watch videos → Playback library**, click **Play**. The player shows which replica is serving the video. If neither online replica has a copy, playback is unavailable.
-4. **Inspect the result.** Open **Network activity** to see replica health, transfers, controller redirects, and streaming requests. With the same video on both online replicas, fresh playback requests take turns between them.
+4. **Inspect the result.** Open **Network activity** to see replica health, transfers, controller redirects, and streaming requests. When both online replicas have the video, successive playback requests take turns between them.
+
+Uploads can be up to 500 MB in MP4, WebM, or Ogg format. Playback depends on browser codec support. Filenames can contain letters, numbers, dots, underscores, and hyphens. Each filename must be unique in the origin library.
 
 ### Demonstrate failover
 
@@ -56,13 +62,14 @@ The controller uses **round robin per video** among online replicas holding the 
 
 In Chrome DevTools, open **Network** and enable the **Protocol** column. Load the dashboard and play a distributed video. The dashboard, redirect, and video requests should show `h2`.
 
-To check the redirect and video response from the terminal, push `sample.mp4` to a replica and run:
+To verify both responses from the terminal, push a video to a replica and set `video` to that filename before running these commands:
 
 ```sh
+video=sample.mp4
 cert=$(mktemp /tmp/relay-cdn-cert.XXXXXX)
 docker compose exec -T controller cat /tls/cert.pem > "$cert"
 curl --http2 --cacert "$cert" --location --range 0-31 \
-  --dump-header - --output /dev/null https://127.0.0.1:4000/play/sample.mp4
+  --dump-header - --output /dev/null "https://127.0.0.1:4000/play/$video"
 rm "$cert"
 ```
 
@@ -88,4 +95,4 @@ npm test
 
 The test uses temporary files and checks HTTP/2 negotiation, selected-replica transfers, redirects, round robin, byte ranges, and replica failover.
 
-Use `docker compose logs -f` to follow service logs and `docker compose down` to stop the Docker stack. Named volumes retain the origin library, replica copies, and TLS certificate. Activity history and round-robin positions are kept in memory and reset when their service restarts.
+Use `docker compose logs -f` to follow service logs. Run `docker compose down` to stop the stack. The named volumes retain the origin library, replica copies, and TLS certificate. Restarting a service clears its in-memory activity history or round-robin position.
