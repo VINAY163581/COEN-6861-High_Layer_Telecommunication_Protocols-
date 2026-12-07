@@ -1,89 +1,91 @@
-# Local Video CDN
+# Relay · Local Video CDN
 
-This COEN 6861 project runs an origin, a controller and two replicas on one computer. The assignment rules out cloud-based designs. Docker Compose is the project's setup for running each service in its own local container.
+Relay is a local video content delivery network built for **COEN 6861**. It distributes videos from an origin server to selected replicas before playback. When a viewer requests a video, the controller selects an online replica that has a copy and redirects the browser to it. The browser then streams directly from that replica.
 
-## Start with Docker Compose
+The origin, controller, and two replicas run on a single computer. Docker Compose gives each service its own container and keeps video storage on the local machine.
 
-With Docker Desktop running, open a terminal in the project directory and start the four containers:
+## Quick start with Docker Compose
+
+You need Docker with Compose. On macOS, the browser launcher also requires Bash, OpenSSL, and Google Chrome. Set `CDN_CHROME` to the path of your browser if you use Chromium or install Chrome in a different location.
+
+From the repository root, start the stack and open the dashboard:
 
 ```sh
 docker compose up --build -d
 docker compose ps
-```
-
-The dashboard is at **https://127.0.0.1:4000**. The `tls-init` service creates a certificate for the local CDN and stores it in a Docker volume. On macOS, open the dashboard using a separate Chrome profile that accepts this certificate by its public-key fingerprint:
-
-```sh
 bash scripts/open-h2-browser.sh
 ```
 
-Docker may download build images or packages the first time you build. Video distribution and playback run on your computer.
+The script opens [the Relay dashboard](https://127.0.0.1:4000) in a separate Chrome profile that accepts the project certificate by its public-key fingerprint. The `tls-init` container prepares the certificate and exits. The first build may download Docker images and build packages.
 
-The Compose services are `origin`, `controller`, `replica-a` and `replica-b`. The controller UI and the two playback ports are published only to `127.0.0.1` on the host, on ports 4000, 4101 and 4102. The origin and the replicas’ internal HTTP/2 endpoints are reached inside the Compose network.
+## Use the dashboard
 
-Use `docker compose logs -f` to follow service activity in the terminal and `docker compose down` to stop and remove the containers. The named volumes keep your video library and replica copies when you bring the containers back up. The two sample videos are available on the origin when its volume is first initialized.
+1. **Add a video.** In **Distribution → Origin library**, select a file and click **Add to origin**. A fresh Docker origin also includes `sample.mp4` and `second.mp4`. The upload limit is 500 MB. Accepted formats are MP4, WebM, and Ogg, with playback depending on browser codec support. Use letters, numbers, dots, underscores, and hyphens in filenames. Duplicate filenames are rejected.
+2. **Distribute it.** In **Push to replicas**, select the video and one or both destination servers. Click **Push video to selected replicas**. The activity log records the transfer, and the dashboard updates the replica counts.
+3. **Play it.** In **Watch videos → Playback library**, click **Play**. The player shows which replica is serving the video. If neither online replica has a copy, playback is unavailable.
+4. **Inspect the result.** Open **Network activity** to see replica health, transfers, controller redirects, and streaming requests. With the same video on both online replicas, fresh playback requests take turns between them.
 
-### Try replica failover
+### Demonstrate failover
 
-Push the same sample video to both replicas. Stop Replica B and start the video again. The controller will route the request to Replica A while Replica B is offline.
+Push the same video to both replicas. Stop Replica B, refresh the dashboard, and make a new playback request. Replica A should serve the video while Replica B is offline.
 
 ```sh
 docker compose stop replica-b
 ```
 
-Start Replica B again and refresh the dashboard to see it return online. Its stored copies remain available after restart.
+Restore Replica B and refresh the dashboard to confirm that it is online and still has the video.
 
 ```sh
 docker compose start replica-b
 ```
 
-## Start with Node.js
-
-With Node.js 18 or newer and OpenSSL installed, run `npm start` in the project directory. In another terminal, run `bash scripts/open-h2-browser.sh --native` to open **https://127.0.0.1:4000**. Press `Ctrl+C` in the first terminal to stop the processes. This mode uses the project’s local `data/` directory, separate from Docker's storage. Leave ports 4000, 4100–4102 and 4201–4202 free before starting. Choose one startup mode at a time.
-
-## Use the application
-
-1. Use one of the two included original sample videos, or add your own using **Add to origin**. MP4 (H.264), WebM and Ogg video files are supported by the server; actual playback depends on the browser's codec support. Names may contain letters, numbers, dots, underscores and hyphens, and the maximum upload size is 500 MB. A filename already on the origin cannot be overwritten through the interface.
-2. Select the video and one or both replicas, then choose **Push video to selected replicas**. This explicitly pushes the file from the origin to the selected replicas before playback. The activity feed and replica status show the results.
-3. In the watch section, play the video. The request first reaches the controller, which selects an online replica containing that video and sends an HTTP redirect. The browser then streams the video directly from the selected replica.
-4. Request the video again to see per-video round-robin selection when both replicas have it. Seek within the player to exercise byte-range streaming. The activity feed shows push, route and stream events.
-
-The controller excludes replicas that are offline or do not have the requested video. If no online replica has the video, it returns an error. Docker keeps uploads and replica copies in separate named volumes. With the native launcher, they are stored under `data/`. Activity logs and the round-robin position reset when the corresponding service restarts.
-
 ## Architecture and protocols
 
-```text
-Distribution before playback
-Origin (4100) -- HTTP/2 push --> Replica A (4201) and/or Replica B (4202)
+| Service | Browser-facing port | Internal port | Role |
+| --- | --- | --- | --- |
+| `controller` | `4000` | — | Serves the dashboard and returns a `302` redirect to the selected replica. |
+| `origin` | — | `4100` | Stores original videos and pushes copies to the selected replicas. |
+| `replica-a` | `4101` | `4201` | Receives, stores, and streams video copies. |
+| `replica-b` | `4102` | `4202` | Receives, stores, and streams video copies. |
 
-Video request and playback
-Browser  -- HTTP/2 request ------> Controller (4000)
-Browser  <-- HTTP/2 302 redirect -- Controller (4000)
-Browser  <-- HTTP/2 video bytes --- Chosen replica (4101 or 4102)
-```
+The dashboard, controller redirects, and video streams use **HTTP/2 over TLS**. Docker publishes only the browser-facing ports, bound to `127.0.0.1`. Service requests and video transfers use **cleartext HTTP/2 (h2c)** on the private Compose network. In native mode, the same traffic stays on loopback.
 
-The dashboard, controller redirect and browser-to-replica playback use HTTP/2 over TLS. Origin-to-replica distribution and internal service requests use cleartext HTTP/2 (h2c). In Docker, services reach each other by name on the local Compose network. In native mode, they reach each other over loopback. The replicas serve video using HTTP byte ranges, so compatible browsers can seek without downloading the entire file first.
+The controller uses **round robin per video** among online replicas holding the requested file. Replicas support byte-range responses so the viewer can seek within a video.
 
-The controller checks replica status before routing. In Compose, the replica processes can keep serving video copies even if the origin container is stopped. The CDN runs with fixed ports on a single machine.
+## Verify HTTP/2
 
-## Verify
+In Chrome DevTools, open **Network** and enable the **Protocol** column. Load the dashboard and play a distributed video. The dashboard, redirect, and video requests should show `h2`.
 
-In Chrome DevTools, open **Network** and enable the **Protocol** column. After you push and play a video, the dashboard, redirect and video requests should show `h2`.
-
-You can also check the response headers from a terminal. Start the Docker services, push `sample.mp4` to a replica, then run the following commands with an HTTP/2-capable curl. The expected responses are `HTTP/2 302` from the controller and `HTTP/2 206` from the selected replica.
+To check the redirect and video response from the terminal, push `sample.mp4` to a replica and run:
 
 ```sh
-cert=$(mktemp /tmp/coen6861-cdn-cert.XXXXXX)
+cert=$(mktemp /tmp/relay-cdn-cert.XXXXXX)
 docker compose exec -T controller cat /tls/cert.pem > "$cert"
 curl --http2 --cacert "$cert" --location --range 0-31 \
   --dump-header - --output /dev/null https://127.0.0.1:4000/play/sample.mp4
 rm "$cert"
 ```
 
-Run the automated integration checks with:
+An HTTP/2-capable curl should report `HTTP/2 302` from the controller followed by `HTTP/2 206` from the replica.
+
+## Run without Docker
+
+Install Node.js 18 or newer and OpenSSL. From the repository root, run `npm start`. In a second terminal, open the dashboard with:
+
+```sh
+bash scripts/open-h2-browser.sh --native
+```
+
+Press `Ctrl+C` in the `npm start` terminal to stop the services. Native mode stores videos under `data/`, separate from Docker storage. The Docker stack, native launcher, and integration tests share ports, so stop any running instance before switching modes.
+
+## Tests and maintenance
+
+Run the integration test with Node.js 18 or newer and OpenSSL:
 
 ```sh
 npm test
 ```
 
-Stop the Compose services or the native launcher first, because the checks use the same ports. Tests exercise the actual local services; the environment must allow processes to bind local sockets. The test suite uses its own test video and cleans up its own test data.
+The test uses temporary files and checks HTTP/2 negotiation, selected-replica transfers, redirects, round robin, byte ranges, and replica failover.
+
+Use `docker compose logs -f` to follow service logs and `docker compose down` to stop the Docker stack. Named volumes retain the origin library, replica copies, and TLS certificate. Activity history and round-robin positions are kept in memory and reset when their service restarts.
